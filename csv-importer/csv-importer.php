@@ -87,39 +87,106 @@ function csv_importer_process_csv($file_path) {
     }
 }
 
-// Function to create or update a page
+/**
+ * Creates or updates a Bricks-compatible page with location data.
+ * This function acts as a router, checking if a page for the given city
+ * already exists and calling the appropriate function to handle creation or update.
+ * @param array $row The data row from the CSV.
+ */
 function csv_importer_create_or_update_page($row) {
     $city = $row['City'];
     $page = get_page_by_title($city, OBJECT, 'page');
 
-    $location_data = sprintf(
-        "<div>\n<strong>%s</strong>\n<p>%s, %s, %s</p>\n</div>",
-        $row['Name'],
-        $row['Address'],
-        $row['State'],
-        $row['Zip']
-    );
-
     if ($page) {
-        // Page exists, update it
-        $content = $page->post_content;
-        if (strpos($content, $location_data) === false) {
-            $content .= $location_data;
-            $updated_page = array(
-                'ID' => $page->ID,
-                'post_content' => $content,
-            );
-            wp_update_post($updated_page);
-        }
+        // Page exists, update it with Bricks data
+        csv_importer_update_bricks_page($page->ID, $row);
     } else {
-        // Page doesn't exist, create it
-        $new_page = array(
-            'post_title' => $city,
-            'post_content' => $location_data,
-            'post_status' => 'publish',
-            'post_type' => 'page',
-        );
-        wp_insert_post($new_page);
+        // Page doesn't exist, create it with Bricks data
+        csv_importer_create_bricks_page($city, $row);
     }
+}
+
+/**
+ * Creates a new WordPress page and populates it with initial Bricks content.
+ * It sets the '_bricks_page_content_2' meta field which Bricks uses to store its page structure.
+ * @param string $city The title of the page.
+ * @param array $row The data row from the CSV, containing the first location for this city.
+ */
+function csv_importer_create_bricks_page($city, $row) {
+    // Create the post
+    $new_page_id = wp_insert_post(array(
+        'post_title'   => $city,
+        'post_status'  => 'publish',
+        'post_type'    => 'page',
+    ));
+
+    if ($new_page_id && !is_wp_error($new_page_id)) {
+        $bricks_content = csv_importer_generate_location_elements($row);
+        update_post_meta($new_page_id, '_bricks_page_content_2', $bricks_content);
+    }
+}
+
+/**
+ * Updates an existing Bricks page by appending new location elements.
+ * It reads the existing Bricks data from post meta, checks for duplicates based on the location name,
+ * and if no duplicate is found, merges the new location elements into the array.
+ * @param int $page_id The ID of the page to update.
+ * @param array $row The data row from the CSV.
+ */
+function csv_importer_update_bricks_page($page_id, $row) {
+    $bricks_content = get_post_meta($page_id, '_bricks_page_content_2', true);
+    if (!is_array($bricks_content)) {
+        $bricks_content = [];
+    }
+
+    // Check for duplicates
+    $location_name = $row['Name'];
+    foreach ($bricks_content as $element) {
+        if ($element['name'] === 'heading' && isset($element['settings']['text']) && $element['settings']['text'] === $location_name) {
+            // Duplicate found, do not add
+            return;
+        }
+    }
+
+    $new_elements = csv_importer_generate_location_elements($row);
+    $bricks_content = array_merge($bricks_content, $new_elements);
+    update_post_meta($page_id, '_bricks_page_content_2', $bricks_content);
+}
+
+/**
+ * Generates the Bricks element array for a given location.
+ * This structure represents a Heading element and a Text element in Bricks.
+ * A unique ID is generated for each element, which is required by Bricks.
+ * @param array $row The data row from the CSV.
+ * @return array A list containing two Bricks element arrays (a heading and a text).
+ */
+function csv_importer_generate_location_elements($row) {
+    $name_element_id = substr(md5(uniqid()), 0, 6);
+    $address_element_id = substr(md5(uniqid()), 0, 6);
+
+    $location_name = $row['Name'];
+    $location_address = sprintf("%s, %s, %s", $row['Address'], $row['State'], $row['Zip']);
+
+    return [
+        [
+            'id' => $name_element_id,
+            'name' => 'heading',
+            'parent' => 0,
+            'children' => [],
+            'settings' => [
+                'text' => $location_name,
+                'tag' => 'h2',
+            ],
+        ],
+        [
+            'id' => $address_element_id,
+            'name' => 'text',
+            'parent' => 0,
+            'children' => [],
+            'settings' => [
+                'text' => $location_address,
+            ],
+        ],
+    ];
 }
 ?>
